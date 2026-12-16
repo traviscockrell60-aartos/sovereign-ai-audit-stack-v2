@@ -1,0 +1,46 @@
+name: Sovereign AI Audit & Rust CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  self-audit-sarif:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run Deterministic Self-Audit & Export SARIF 2.1.0
+        continue-on-error: true
+        run: python3 sovereign_cli.py ./examples/sample_repo --deterministic-only --sarif --out-dir ./audit_out
+      - name: Verify SARIF Output Exists
+        run: test -s ./audit_out/sovereign_audit.sarif
+      - name: Upload SARIF Telemetry to GitHub Code Scanning
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ./audit_out/sovereign_audit.sarif
+          category: sovereign-ai-audit-stack
+
+  verify-rust-crates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check Embedded Rust Crates
+        run: |
+          for crate in rust/zs_orchestrator rust/rust_llm_engine; do
+            if [ -f "$crate/Cargo.toml" ]; then
+              cargo check --manifest-path "$crate/Cargo.toml"
+            fi
+          done
