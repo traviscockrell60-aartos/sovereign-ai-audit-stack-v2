@@ -1,0 +1,28 @@
+name: "Sovereign AI Audit Stack"
+description: "Zero-dependency AST/Merkle static security auditor and SARIF 2.1.0 exporter"
+inputs:
+  target:
+    description: "Directory path to audit"
+    required: false
+    default: "."
+  out-dir:
+    description: "Output directory for audit reports and SARIF"
+    required: false
+    default: "./audit_out"
+  upload-sarif:
+    description: "Upload SARIF 2.1.0 telemetry to GitHub Code Scanning"
+    required: false
+    default: "true"
+runs:
+  using: "composite"
+  steps:
+    - name: Run Deterministic Sovereign Audit
+      shell: bash
+      continue-on-error: true
+      run: python3 "${{ github.action_path }}/sovereign_cli.py" "${{ inputs.target }}" --deterministic-only --sarif --out-dir "${{ inputs.out-dir }}"
+    - name: Upload SARIF to GitHub Security
+      if: inputs.upload-sarif == "true"
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.out-dir }}/sovereign_audit.sarif
+        category: sovereign-ai-audit-stack

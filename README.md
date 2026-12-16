@@ -1,5 +1,7 @@
 # Sovereign AI Audit Stack (`sovereign-ai-audit-stack-v2`)
 
+[![Sovereign AI Audit & Rust CI](https://github.com/traviscockrell60-aartos/sovereign-ai-audit-stack-v2/actions/workflows/sovereign-audit-ci.yml/badge.svg)](https://github.com/traviscockrell60-aartos/sovereign-ai-audit-stack-v2/actions/workflows/sovereign-audit-ci.yml)
+
 A **zero-dependency**, neuro-symbolic AST/Merkle static code auditor, Model Context Protocol (`MCP 2024-11-05`) stdio server, and **SARIF 2.1.0** security exporter built for air-gapped environments, ARM64 edge Linux (`aarch64`/Termux), and CI/CD pipelines.
 
 ---
