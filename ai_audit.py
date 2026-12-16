@@ -23,7 +23,7 @@ import argparse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-import os; DEFAULT_TARGET_DIR = os.path.expanduser("~")
+DEFAULT_TARGET_DIR = os.path.expanduser("~")
 BACKUP_ROOT_DIR = Path.home() / ".termux_audit_backups"
 DEFAULT_LOCAL_URL = "http://127.0.0.1:8080/v1/chat/completions"
 DEFAULT_LOCAL_KEY = os.environ.get("LOCAL_AI_API_KEY", "local-no-key-required")
@@ -584,7 +584,7 @@ def build_ai_context_payload(inventory: Dict[str, Any]) -> str:
 def detect_local_model(ai_url: str) -> str:
     try:
         base = ai_url.split("/v1/")[0] + "/v1/models"
-        raw = json.loads(urllib.request.urlopen(base, timeout=15).read().decode("utf-8"))
+        raw = json.loads(urllib.request.urlopen(base, timeout=3).read().decode("utf-8"))
         if isinstance(raw.get("data"), list) and raw["data"]:
             return str(raw["data"][0]["id"])
     except Exception:
@@ -593,12 +593,12 @@ def detect_local_model(ai_url: str) -> str:
 
 
 def _call_chat_completion(ai_url: str, model_name: str, api_key: str, messages: List[Dict[str, str]]) -> List[Dict[str, Any]]:
-    payload = {"model": model_name, "messages": messages, "temperature": 0.0, "stream": False}
+    payload = {"model": model_name, "messages": messages, "temperature": 0.0, "max_tokens": 512, "response_format": {"type": "json_object"}, "stream": False}
     req = urllib.request.Request(
         ai_url, data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}, method="POST"
     )
-    with urllib.request.urlopen(req, timeout=120) as resp:
+    with urllib.request.urlopen(req, timeout=300) as resp:
         raw_resp = json.loads(resp.read().decode("utf-8"))
         content = raw_resp["choices"][0]["message"]["content"].strip()
         fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", content, re.DOTALL)
@@ -615,6 +615,32 @@ def _call_chat_completion(ai_url: str, model_name: str, api_key: str, messages: 
         for f in findings:
             f["source"] = f"AI_MODEL:{model_name}"
         return findings
+
+
+import subprocess
+
+def verify_lean4_proof(lean_code: str) -> Tuple[bool, str]:
+    """Axiom 12: Verify a formal Lean 4 proof with zero sorrys or custom axioms."""
+    if not lean_code or not lean_code.strip():
+        return False, "Empty Lean 4 proof"
+    for forbidden in ("sorry", "admit", "axiom "):
+        if forbidden in lean_code:
+            return False, f"Forbidden keyword '{forbidden.strip()}' in Lean proof"
+    proof_dir = Path.home() / "sovereign_proofs"
+    claim_file = proof_dir / "SovereignProofs" / "ClaimCheck.lean"
+    try:
+        claim_file.write_text(lean_code)
+        res = subprocess.run(
+            ["proot-distro", "login", "ubuntu", "--", "bash", "-lc",
+             f"cd {proof_dir} && lake env lean -DwarningAsError=true SovereignProofs/ClaimCheck.lean"],
+            capture_output=True, text=True, timeout=45
+        )
+        if res.returncode == 0:
+            return True, "Lean 4 kernel verified (0 errors, 0 sorrys)"
+        err = (res.stderr or res.stdout).strip().splitlines()[-3:]
+        return False, " | ".join(err) if err else "Lean 4 verification failed"
+    except Exception as e:
+        return False, f"Lean 4 execution error: {e}"
 
 
 def verify_truth_over_proof(
@@ -680,6 +706,14 @@ def verify_truth_over_proof(
                 claim["_truth_proof"] = f"OS stat verified: mode={actual_perms}, size={truth['size_bytes']}B, SHA256={truth['sha256'][:16]}"
                 claim["sha256"] = truth["sha256"]
                 claim["merkle_leaf"] = truth.get("merkle_leaf")
+                lean_code = str(claim.get("lean_proof", "")).strip()
+                if lean_code:
+                    ok, lean_msg = verify_lean4_proof(lean_code)
+                    if not ok:
+                        claim["rejection_reason"] = f"Axiom 12 Failed (Lean 4): {lean_msg}"
+                        rejected.append(claim)
+                        continue
+                    claim["truth_proof"] += f" | Axiom 12: {lean_msg}"
                 verified.append(claim)
             else:
                 claim["_rejection_reason"] = f"Axiom 4 Failed: Quote '{quote}' != mode '{actual_perms}' or size '{actual_size}'."
@@ -715,12 +749,29 @@ def verify_truth_over_proof(
 def query_with_reflexion(
     ai_url: str, model_name: str, api_key: str, ai_context_json: str, ground_truth: Dict[str, Dict[str, Any]]
 ) -> Tuple[str, List[Dict[str, Any]], List[Dict[str, Any]]]:
+    if len(ai_context_json) > 8000:
+        try:
+            obj = json.loads(ai_context_json)
+        except Exception:
+            obj = None
+        items = list(obj.items()) if isinstance(obj, dict) else ([(str(i), x) for i, x in enumerate(obj)] if isinstance(obj, list) else [])
+        if len(items) > 1:
+            all_v, all_r = [], []
+            for idx, (k, v) in enumerate(items, 1):
+                sub = json.dumps({k: v} if isinstance(obj, dict) else [v])[:7500]
+                print(f"      -> [Batch {idx}/{len(items)}] ({len(sub)} chars)...")
+                vv, rr = query_with_reflexion(ai_url, model_name, api_key, sub, ground_truth)
+                all_v.extend(vv)
+                all_r.extend(rr)
+            return all_v, all_r
+        ai_context_json = ai_context_json[:7500]
+
     system_prompt = (
         "You are an elite Linux/Android Termux security auditor. Analyze the numbered JSON directory scan. "
         "Every claim MUST cite exact file_path, exact integer line_number (or 0 for metadata), and exact verbatim "
         "`exact_quote` (>=3 chars). Respond ONLY with valid JSON: "
         '{"findings": [{"severity": "HIGH|MEDIUM|LOW|INFO", "category": "PERMISSIONS|SECRETS|SUSPICIOUS_CODE|LOGIC_FLAW|HYGIENE", '
-        '"file_path": "rel/path", "line_number": 12, "exact_quote": "verbatim text", "claim": "explanation", "remediation": "fix"}]}'
+        '"file_path": "rel/path", "line_number": 12, "exact_quote": "verbatim text", "claim": "explanation", "remediation": "fix", "lean_proof": "optional Lean 4 theorem"}]}'
     )
     messages = [
         {"role": "system", "content": system_prompt},
